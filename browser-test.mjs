@@ -169,9 +169,10 @@ async function shot(page, name) {
 
 async function main() {
   fs.mkdirSync(artifacts, { recursive: true });
-  const server = await startServer();
-  const base = "http://127.0.0.1:" + server.address().port;
-  const baseHost = "127.0.0.1:" + server.address().port;
+  const external = (process.env.CHAT_BASE || "").replace(/\/$/, "");
+  const server = external ? null : await startServer();
+  const base = external || ("http://127.0.0.1:" + server.address().port);
+  const baseHost = new URL(base).host;
   const browser = await chromium.launch({
     executablePath: process.env.CHROME || "/usr/local/bin/google-chrome",
     headless: true,
@@ -413,7 +414,7 @@ async function main() {
     console.log("browser test passed");
   } finally {
     await browser.close();
-    await new Promise((resolve) => server.close(resolve));
+    if (server) await new Promise((resolve) => server.close(resolve));
   }
 }
 
