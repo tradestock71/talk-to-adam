@@ -56,6 +56,9 @@
     .consent input { flex:none; width:16px; height:16px; margin:1px 0 0; padding:0; border:0; accent-color:#58D6D2; cursor:pointer; }
     .consent a { color:#58D6D2; text-decoration:underline; text-underline-offset:2px; }
     .go:disabled { opacity:.45; cursor:not-allowed; }
+    .switch-old { display:block; width:100%; margin:8px 0 0; padding:2px 0 0; border:0; background:transparent; color:#3d4a55; font:400 14px/1.35 Outfit,sans-serif; text-align:center; text-decoration:underline; text-underline-offset:2px; cursor:pointer; }
+    .fresh-row { flex:none; display:flex; justify-content:flex-end; padding:8px 16px 0; background:#fff; }
+    .fresh { border:0; background:transparent; color:#09161f; font:500 14px Outfit,sans-serif; text-decoration:underline; text-underline-offset:2px; padding:2px 4px 4px; cursor:pointer; }
     .hidden { display:none !important; }
     /* Form: plain black labels, typed text, underlines and start button (normal weight) */
     #form label:not(.consent) { color:#000; font-weight:400; }
@@ -78,6 +81,8 @@
       .field input { padding:4px 0 5px; min-height:30px; }
       .consent { padding:7px 10px; font-size:11px; line-height:1.3; }
       .go { padding:10px 20px; margin-top:6px; }
+      .switch-old { margin-top:6px; font-size:13px; }
+      .fresh { font-size:13px; }
       .who { margin-top:5px; font-size:11px; }
     }
   </style>
@@ -98,6 +103,7 @@
       <label class="consent" for="ok"><input type="checkbox" id="ok" /><span>I agree to Inmo Andaluz keeping my details to reply to me. <a href="https://inmo-andaluz-website.vercel.app/privacy" target="_blank" rel="noopener noreferrer">Privacy policy</a></span></label>
       <p class="err hidden" id="err"></p>
       <button class="go" type="button" id="start" disabled>Talk to Adam</button>
+      <button type="button" id="continue-chat" class="switch-old hidden"></button>
       <p class="who">Inmo Andaluz · Costa del Sol</p>
       </div>
     </section>
@@ -107,12 +113,14 @@
         <p>Talk to Adam</p>
       </header>
       <div class="log" id="log"></div>
+      <div class="fresh-row"><button type="button" id="new-chat" class="fresh">Start new chat</button></div>
       <div class="bar">
         <input id="draft" autocomplete="off" placeholder="Type a message" />
         <button class="talk" type="button" id="send">Send</button>
       </div>
     </section>
   </div>
+  <script src="session.js"></script>
   <script>
     const KEY = "ywa.customer.thread.v1";
     const BUSES = [
@@ -125,21 +133,22 @@
     function param(key) {
       try { return new URLSearchParams(location.search).get(key) || ""; } catch (e) { return ""; }
     }
-    function houseTitle(url) {
-      try {
-        const parsed = new URL(url);
-        const parts = parsed.pathname.split("/").filter(Boolean);
-        const last = decodeURIComponent(parts[parts.length - 1] || "").replace(/[-_]+/g, " ").trim();
-        if (!last || last.length > 42 || /property details|^\d+$/i.test(last)) return "";
-        return last;
-      } catch (e) { return ""; }
+    function currentHouse() { return param("house").trim(); }
+    function currentPlace() { return param("place").trim(); }
+    function currentProperty() { return { house: currentHouse(), place: currentPlace() }; }
+    function currentHouseLine() {
+      const place = currentPlace() || Session.houseTitle(currentHouse());
+      return place || (currentHouse() ? "one of Adam's houses" : "");
     }
-    const houseUrl = param("house");
-    const placeName = param("place").trim() || houseTitle(houseUrl);
-    const houseLine = placeName || (houseUrl ? "one of Adam's houses" : "");
+    function currentMeta() {
+      return currentPlace() || Session.houseTitle(currentHouse()) || (currentHouse() ? "House" : "Talk to Adam");
+    }
     // Source tag from the website (?src=Instagram) or a tagged link/QR (?from=qr). The desk maps it to a DealTracker
     // Source for the new enquiry; no tag = "Talk to Adam" as before.
-    const visitSource = (param("src") || param("from") || param("utm_source")).trim().slice(0, 40);
+    function currentSource() {
+      return (param("src") || param("from") || param("utm_source")).trim().slice(0, 40);
+    }
+    const genericIntro = (document.querySelector("#form .intro") || {}).innerHTML || "";
     function safePhoto(url) {
       try {
         const parsed = new URL(url);
@@ -147,7 +156,9 @@
         return parsed.toString();
       } catch (e) { return ""; }
     }
-    function showPhoto(page) {
+    let photoToken = 0;
+    let photoFor = null;
+    function showPhoto(page, token) {
       const img = document.getElementById("shot-form");
       const frame = document.getElementById("shot-frame");
       const raw = page.toString();
@@ -158,16 +169,20 @@
       if (!img || !frame) return;
       let which = 0;
       let tries = 0;
+      img.className = "";
       function place() {
+        if (token !== photoToken) return;
         const src = safePhoto(shots[which]);
         if (!src) return;
         img.referrerPolicy = "no-referrer";
-        img.alt = houseLine || "House";
+        img.alt = currentHouseLine() || "House";
         img.classList.toggle("fallback", which > 0);
         img.onload = function () {
+          if (token !== photoToken) return;
           if (which === 0 && img.naturalWidth && img.naturalWidth < 800 && tries < 4) {
             tries += 1;
             setTimeout(function () {
+              if (token !== photoToken) return;
               img.removeAttribute("src");
               img.src = src;
             }, 1500);
@@ -182,6 +197,7 @@
           frame.classList.remove("hidden");
         };
         img.onerror = function () {
+          if (token !== photoToken) return;
           frame.classList.add("hidden");
           if (which === 0) {
             which = 1;
@@ -193,37 +209,59 @@
       }
       place();
     }
-    if (houseUrl) {
-      try {
-        const page = new URL(houseUrl);
-        if (page.protocol === "https:" || page.protocol === "http:") showPhoto(page);
-      } catch (e) {}
-    } else {
+    function syncPhoto() {
+      const house = currentHouse();
+      if (house === photoFor) return;
+      photoFor = house;
+      const token = ++photoToken;
       const img = document.getElementById("shot-form");
       const frame = document.getElementById("shot-frame");
-      if (img && frame) {
+      if (!img || !frame) return;
+      img.onload = null;
+      img.onerror = null;
+      if (!house) {
         img.className = "adam";
         img.alt = "Adam";
         img.src = "adam.jpg";
         frame.classList.remove("hidden");
+        return;
       }
+      try {
+        const page = new URL(house);
+        if (page.protocol === "https:" || page.protocol === "http:") showPhoto(page, token);
+      } catch (e) {}
     }
-    if (houseLine) {
-      // Opened for a specific house: "You're looking at the <title> in <area> (ref <ref>)." + Adam's note + the ask.
+    function syncVisitChrome() {
       const intro = document.querySelector("#form .intro");
-      const m = placeName.match(/^(.*?),\s*ref\.?\s+(\S+)$/i);
-      const looking = m ? "the " + m[1].trim() + " (ref " + m[2] + ")" : houseLine;
-      intro.textContent = "";
-      const line = document.createElement("span");
-      line.className = "looking";
-      line.textContent = "You\u2019re looking at " + looking + ".";
-      const sub = document.createElement("span");
-      sub.className = "sub house-sub";
-      sub.textContent = "Hi, I\u2019m Adam. I\u2019ve been notified there\u2019s a chat, and you can talk to me here. If I\u2019m not available, my AI assistant will answer.";
-      const ask = document.createElement("span");
-      ask.className = "house-ask";
-      ask.textContent = "First, I need your name, phone number and email.";
-      intro.append(line, sub, ask);
+      const line = currentHouseLine();
+      if (intro) {
+        if (!line) {
+          if (intro.dataset.mode === "house") {
+            intro.innerHTML = genericIntro;
+            delete intro.dataset.mode;
+            delete intro.dataset.house;
+          }
+        } else if (intro.dataset.house !== line) {
+          // Opened for a specific house: "You're looking at the <title> in <area> (ref <ref>)." + Adam's note + the ask.
+          const placeName = currentPlace() || Session.houseTitle(currentHouse());
+          const m = placeName.match(/^(.*?),\s*ref\.?\s+(\S+)$/i);
+          const looking = m ? "the " + m[1].trim() + " (ref " + m[2] + ")" : line;
+          intro.dataset.mode = "house";
+          intro.dataset.house = line;
+          intro.textContent = "";
+          const lineEl = document.createElement("span");
+          lineEl.className = "looking";
+          lineEl.textContent = "You\u2019re looking at " + looking + ".";
+          const sub = document.createElement("span");
+          sub.className = "sub house-sub";
+          sub.textContent = "Hi, I\u2019m Adam. I\u2019ve been notified there\u2019s a chat, and you can talk to me here. If I\u2019m not available, my AI assistant will answer.";
+          const ask = document.createElement("span");
+          ask.className = "house-ask";
+          ask.textContent = "First, I need your name, phone number and email.";
+          intro.append(lineEl, sub, ask);
+        }
+      }
+      syncPhoto();
     }
     let thread = null;
     let lastIds = {};
@@ -327,6 +365,11 @@
     function openChat() {
       document.getElementById("form").classList.add("hidden");
       document.getElementById("chat").classList.remove("hidden");
+      const box = document.getElementById("draft");
+      box.disabled = false;
+      document.getElementById("send").disabled = false;
+      box.placeholder = "Type a message";
+      if (thread) document.body.dataset.threadId = thread.id || "";
       render();
     }
 
@@ -336,13 +379,12 @@
       return !!last && last.who === who && last.text === text;
     }
 
-    function makeId(email, name) {
-      const key = String(email || name || "visitor")
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-|-$/g, "");
-      return "live." + (key || String(Date.now()));
+    function readSaved() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(KEY) || "null");
+        if (!saved || !saved.id) return null;
+        return saved;
+      } catch (e) { return null; }
     }
 
     function save() {
@@ -358,13 +400,7 @@
     }
 
     function matches(incoming) {
-      if (!thread || !incoming) return false;
-      if (incoming.id && (incoming.id === thread.id || incoming.id === thread.altId)) return true;
-      const email = String(incoming.email || "").trim().toLowerCase();
-      if (email && email === String(thread.email || "").trim().toLowerCase()) return true;
-      const name = String(incoming.name || "").trim().toLowerCase();
-      if (name && name === String(thread.name || "").trim().toLowerCase()) return true;
-      return false;
+      return Session.sameThread(thread, incoming);
     }
 
     function publishOne(url, body, tries) {
@@ -406,8 +442,7 @@
 
     function applyAccountThreads(rows) {
       if (!thread || !Array.isArray(rows)) return;
-      const found = rows.find((row) => row && (row.id === thread.id || row.id === thread.altId))
-        || rows.find((row) => matches(row));
+      const found = rows.find((row) => row && Session.sameThread(thread, row));
       if (!found || !Array.isArray(found.messages)) return;
       if (found.ended && !thread.ended) { thread.ended = true; save(); render(); }
       if (typeof found.takenOver === "boolean" && found.takenOver !== !!thread.takenOver) {
@@ -447,10 +482,18 @@
       all[id] = key;
       try { localStorage.setItem(DESK_KEYS, JSON.stringify(all)); } catch (e) {}
     }
+    function dropDeskKey(id) {
+      if (!id) return;
+      const all = deskKeys();
+      if (!Object.prototype.hasOwnProperty.call(all, id)) return;
+      delete all[id];
+      try { localStorage.setItem(DESK_KEYS, JSON.stringify(all)); } catch (e) {}
+    }
 
     function postDesk() {
       if (!thread || !thread.id || deskBusy) return;
       deskBusy = true;
+      const postedId = thread.id;
       const key = deskKey();
       fetch(TRACKER_DESK, {
         method: "POST",
@@ -459,28 +502,25 @@
         headers: { "content-type": "text/plain" },
         body: JSON.stringify({
           key: key || undefined,
-          thread: {
-            id: thread.id,
-            name: thread.name,
-            phone: thread.phone,
-            email: thread.email,
-            meta: thread.meta,
-            house: houseUrl || undefined,
-            started: thread.started,
-            messages: thread.messages || [],
-          },
+          // House is the one stored on this thread, never the page URL of a later scan.
+          thread: Session.deskBody(thread),
         }),
       }).then((res) => {
+        if (!thread || thread.id !== postedId) return null;
         if (res.status === 409 && !key) {
           // Same email already has a chat from another browser: start this one under a fresh id.
-          thread.id = makeId(thread.email, thread.name) + "." + Date.now().toString(36);
+          thread.id = Session.freshId(thread.email, thread.name);
+          dropDeskKey(thread.id);
           save();
           return null;
         }
         return res.ok ? res.json() : null;
       }).then((doc) => {
-        if (doc && doc.key && !key) setDeskKey(thread.id, doc.key);
-        if (doc && doc.thread) applyAccountThreads([doc.thread]);
+        if (!doc || !thread || thread.id !== postedId) return;
+        const adopted = Session.adoptDeskDoc(thread, doc);
+        if (!adopted.ok) return;
+        if (adopted.key && !key) setDeskKey(thread.id, adopted.key);
+        if (adopted.thread) applyAccountThreads([adopted.thread]);
       }).catch(function () {}).finally(function () { deskBusy = false; });
     }
 
@@ -693,7 +733,8 @@
 
     function hello(name) {
       const who = String(name || "there").trim().replace(/\s+/g, " ") || "there";
-      if (houseLine) return "Hi " + who + ". You are looking at " + houseLine + ". What would you like to know?";
+      const line = currentHouseLine();
+      if (line) return "Hi " + who + ". You are looking at " + line + ". What would you like to know?";
       return "Hi " + who + ". You’re now talking to Adam. Type your message below.";
     }
 
@@ -751,13 +792,15 @@
       document.getElementById("start").disabled = true;
       showErr("");
       thread = {
-        id: makeId(email, name),
+        id: Session.freshId(email, name),
         name: name,
         phone: phone,
         email: email,
-        teaser: houseLine || "New chat from Talk to Adam",
-        meta: placeName || (houseUrl ? "House" : "Talk to Adam"),
-        source: visitSource || undefined,
+        teaser: currentHouseLine() || "New chat from Talk to Adam",
+        meta: currentMeta(),
+        source: currentSource() || undefined,
+        house: currentHouse() || undefined,
+        place: currentPlace() || undefined,
         takenOver: false,
         started: Date.now(),
         consent: true,
@@ -767,6 +810,8 @@
           { who: "me", text: hello(name) },
         ],
       };
+      dropDeskKey(thread.id);
+      document.body.dataset.entry = "chat";
       save();
       nudge();
       openChat();
@@ -793,26 +838,111 @@
       if (e.key === "Enter") { e.preventDefault(); send(); }
     });
 
-    const freshVisit = /(?:^|[?&])new=1(?:&|$)/.test(location.search);
-    const reloaded = (performance.getEntriesByType("navigation")[0] || {}).type === "reload";
-    if (freshVisit && !reloaded) {
-      try { localStorage.removeItem(KEY); } catch (e) {}
-    } else try {
-      const saved = localStorage.getItem(KEY);
-      if (saved) {
-        thread = JSON.parse(saved);
-        if (thread && thread.id) {
-          if (thread.email) thread.id = makeId(thread.email, thread.name);
-          const opener = (thread.messages || []).find((m) => m.who === "me");
-          if (opener && /villa|co[ií]n|what do you want to know/i.test(opener.text)) {
-            opener.text = hello(thread.name);
-          }
-          save();
-          openChat();
-          pushThread();
-        }
+    function prefillFrom(saved) {
+      if (!saved) return;
+      const n = document.getElementById("n");
+      const t = document.getElementById("t");
+      const m = document.getElementById("m");
+      if (n && !n.value) n.value = saved.name || "";
+      if (t && !t.value) t.value = saved.phone || "";
+      if (m && !m.value) m.value = saved.email || "";
+    }
+
+    function setChoice(saved) {
+      const cont = document.getElementById("continue-chat");
+      const start = document.getElementById("start");
+      if (!saved) {
+        cont.classList.add("hidden");
+        cont.textContent = "";
+        start.textContent = "Talk to Adam";
+        return;
       }
-    } catch (e) {}
+      const nowLabel = Session.propertyLabel(currentHouse(), currentPlace()) || "this visit";
+      start.textContent = "Start a new chat about " + nowLabel;
+      cont.textContent = "Continue your previous chat about " + Session.savedLabel(saved);
+      cont.classList.remove("hidden");
+    }
+
+    function showFreshForm(opts) {
+      thread = null;
+      pendingPub = [];
+      clearTimeout(revealTimer);
+      revealTimer = null;
+      document.getElementById("log").textContent = "";
+      const box = document.getElementById("draft");
+      box.value = "";
+      box.disabled = false;
+      box.placeholder = "Type a message";
+      document.getElementById("send").disabled = false;
+      document.getElementById("form").classList.remove("hidden");
+      document.getElementById("chat").classList.add("hidden");
+      const saved = opts && opts.saved;
+      document.body.dataset.entry = opts && opts.offer && saved ? "choice" : "form";
+      document.body.dataset.threadId = "";
+      if (opts && opts.prefill) prefillFrom(saved);
+      setChoice(opts && opts.offer ? saved : null);
+      starting = false;
+      syncConsent();
+    }
+
+    function migrateGreeting() {
+      if (!thread) return;
+      const opener = (thread.messages || []).find((m) => m.who === "me");
+      if (opener && /villa|co[ií]n|what do you want to know/i.test(opener.text)) opener.text = hello(thread.name);
+    }
+
+    function showResume(saved, migrate) {
+      thread = saved;
+      if (migrate && Session.sameProperty(saved, currentProperty())) migrateGreeting();
+      save();
+      document.body.dataset.entry = "resume";
+      openChat();
+      pushThread();
+    }
+
+    let seenSearch = null;
+    let entryCount = 0;
+    const navReloaded = (performance.getEntriesByType("navigation")[0] || {}).type === "reload";
+
+    function applyEntry() {
+      const search = location.search;
+      if (search === seenSearch) return;
+      const first = entryCount === 0;
+      entryCount += 1;
+      seenSearch = search;
+      const saved = readSaved();
+      let action = "form";
+      try {
+        action = Session.entryAction({
+          saved: saved,
+          house: currentHouse(),
+          place: currentPlace(),
+          freshVisit: Session.hasNewFlag(search),
+          reloaded: first && navReloaded,
+          queryUnchanged: first,
+        });
+      } catch (e) { action = "form"; }
+      try { syncVisitChrome(); } catch (e) {}
+      if (action === "resume" && saved) showResume(saved, true);
+      else if (action === "choice" && saved) showFreshForm({ saved: saved, offer: true, prefill: true });
+      else showFreshForm({ saved: saved, offer: false, prefill: !!saved });
+    }
+
+    document.getElementById("continue-chat").onclick = function () {
+      const saved = readSaved();
+      if (!saved || !saved.id) return;
+      showResume(saved, true);
+    };
+
+    document.getElementById("new-chat").onclick = function () {
+      const saved = thread && thread.id ? thread : readSaved();
+      if (saved && saved.id) {
+        try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch (e) {}
+      }
+      showFreshForm({ saved: saved, offer: !!(saved && saved.id), prefill: true });
+    };
+
+    applyEntry();
 
     startMqtt();
     openStreams();
@@ -823,9 +953,13 @@
     setInterval(openStreams, 30000);
     document.addEventListener("visibilitychange", function () {
       if (document.hidden) return;
+      applyEntry();
       openStreams();
       pull(true);
       pullDesk();
+    });
+    window.addEventListener("pageshow", function () {
+      applyEntry();
     });
 
     let touchY = 0;
